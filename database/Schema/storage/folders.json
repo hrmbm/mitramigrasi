@@ -1,0 +1,51 @@
+{
+  "generated_at_utc": "20261206_151338_UTC",
+  "folder_structure_only": true,
+  "file_names_or_metadata_saved": false,
+  "file_contents_downloaded": false,
+  "buckets": [
+    {
+      "bucket": "absensi-foto",
+      "folder_count": 0,
+      "folders": []
+    },
+    {
+      "bucket": "fotoreholz",
+      "folder_count": 0,
+      "folders": []
+    },
+    {
+      "bucket": "evidence",
+      "folder_count": 22,
+      "folders": [
+        "SFRD2345/",
+        "ST 000001/",
+        "ST 000002/",
+        "ST 120308/",
+        "ST 190903/",
+        "ST 191103/",
+        "ST 210202/",
+        "ST 210608/",
+        "ST 211001/",
+        "ST 230505/",
+        "ST 230902/",
+        "ST 240401/",
+        "ST 240504/",
+        "ST 241004/",
+        "ST 250403/",
+        "ST 250507/",
+        "ST 250604/",
+        "ST 251104/",
+        "ST 260102/",
+        "ST 260501/",
+        "ST 260504/",
+        "ST 260803/"
+      ]
+    },
+    {
+      "bucket": "allowance-attachments",
+      "folder_count": 0,
+      "folders": []
+    }
+  ]
+}

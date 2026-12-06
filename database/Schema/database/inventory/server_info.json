@@ -1,0 +1,11 @@
+[
+  {
+    "database_name": "postgres",
+    "connected_user": "postgres",
+    "server_version": "17.12",
+    "server_encoding": "UTF8",
+    "timezone": "UTC",
+    "max_connections": "60",
+    "backup_started_at": "2026-12-06 15:26:39.915219+00:00"
+  }
+]
