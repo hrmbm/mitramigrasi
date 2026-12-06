@@ -1,7 +1,6 @@
 
-## Segment 12 — Penyelesaian Step 3: Router API Mitra, Guards, & Siklus Navigasi
+## Segment 14 — Pembersihan SQL Live & Ekspor Lengkap Paket Migrasi `/database/mitra/`
 - Status: **Selesai**
 - Perubahan:
-  - Memperbarui `/index.html` bagian logging (`[Mitra]`), cache key/service worker registration (`./sw.js?v=98`), serta auto-update meta check (`mitra-release`).
-  - Memperbarui `RH_RPC_READ_WHITELIST`, `rpcUncached`, `isMobileScreenAllowed`, click guard, `RESTORABLE`, dan `NAV_DETAIL_SCREENS` (`s-opdet`, `s-driver-order`, `s-atk-order`).
-  - Mengganti seluruh routing `api()` dari modul lama (Reimbursement & Checkpoint Sales) menjadi endpoint Mitra: **Checkpoint Driver** (`rh_submit_driver_checkpoint`, `rh_get_my_driver_checkpoints`, `rh_get_driver_checkpoints`, approval & cancel), **Order Driver** (`rh_submit_driver_order`, `rh_get_my_driver_orders`, `rh_get_driver_orders`, approval & cancel), **Order ATK** (`rh_get_atk_catalog`, `rh_submit_atk_order`, `rh_get_my_atk_orders`, `rh_get_atk_orders`, `rh_sync_atk_catalog`, approval & cancel), serta memastikan `p_job_code: null` pada penyimpanan profil karyawan.
+  - Memperbarui fungsi & trigger live di `hcwlsspcarjhegrkstat` (`hris_mitra_attendance_dayoff_guard`, `submit_dayoff_attendance_with_photo`, `hr_save_attendance_adjustment`, `trg_hris_validate_outside_location`, `trg_z_mitra_attendance_dayoff_guard`, dan index `idx_approval_log_notif_all`) agar menggunakan GUC `app.mitra_*` dan kategori notifikasi Mitra (`DRIVER_CHECKPOINT_*`, `DRIVER_ORDER_*`, `ATK_ORDER_*`) tanpa sisa `reholz`, `DL[1-5]`, atau `REIMBURSEMENT`.
+  - Mengekspor skema utuh dari database live ke `/database/mitra/01_schema_and_tables.sql`, `02_core_and_attendance_rpcs.sql`, `03_requests_driver_atk_rpcs.sql`, `04_admin_hr_rpcs_and_grants.sql`, `05_seed_mitra_defaults.sql` (termasuk 16 departemen & 117 item ATK, 14 kode `master_cuti` bersih, kantor `Pusat` Gempol, dan akun bootstrap `ADMIN001`), serta `FULL_MITRA_SCHEMA.sql` (lolos uji eksekusi idempotent dan nol hit string legacy).

@@ -1,15 +1,13 @@
-/* Mitra HRIS Service Worker v97.
- * GitHub Pages deployment: publish this file beside index.html as sw.js,
- * and keep the assets/ folder (logo) beside them.
- * The app shell is resolved from the Service Worker scope (./), never a versioned HTML filename.
- * Release compatibility is checked only with the mitra-release marker inside the HTML.
+/* Mitra HRIS Service Worker v98.
+ * Instant WhatsApp-style approver notifications, orange/white branding,
+ * and reliable offline shell/asset caching.
  */
 'use strict';
 
-const RH_SW_RELEASE = 'v97-mitra-hris';
+const RH_SW_RELEASE = 'v98-mitra-hris';
 const RH_EXPECTED_HTML_RELEASE = 'v15.0.0-mitra-hris';
-const RH_SHELL_CACHE = 'mitra-app-shell-v97';
-const RH_ASSET_CACHE = 'mitra-app-assets-v4';
+const RH_SHELL_CACHE = 'mitra-app-shell-v98';
+const RH_ASSET_CACHE = 'mitra-app-assets-v5';
 const RH_CDN_CACHE = 'mitra-cdn-libs-v1';
 const RH_NOTIF_DB_NAME = 'mitra_pwa_notif_v1';
 const RH_NOTIF_STORE = 'state';
@@ -72,15 +70,6 @@ async function writeNotifState(nextState) {
   }
 }
 
-function getWibClock(nowMs) {
-  const jkt = new Date((Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now()) + 7 * 3600000);
-  return {
-    dateIso: jkt.toISOString().slice(0, 10),
-    hour: jkt.getUTCHours(),
-    minute: jkt.getUTCMinutes()
-  };
-}
-
 async function applySwAppBadge(count) {
   const n = Math.max(0, Math.floor(Number(count || 0)));
   try {
@@ -94,38 +83,49 @@ async function applySwAppBadge(count) {
   } catch (_) {}
 }
 
-async function maybeShow10WibApproverNotification(forceTest) {
-  const state = await readNotifState();
-  if (!state) return false;
-  const pendingTotal = Math.max(0, Number(state.pendingTotal || 0));
+async function showIncomingApproverNotification(payload) {
+  const state = (await readNotifState()) || {};
+  const data = payload || {};
+  const forceTest = !!data.forceTest;
+  const pendingTotal = Math.max(0, Number(data.pendingTotal != null ? data.pendingTotal : (state.pendingTotal || 0)));
   await applySwAppBadge(pendingTotal);
+
   if (!forceTest) {
-    if (!state.enabled || !state.isApprover || pendingTotal <= 0) return false;
-    const wib = getWibClock(Date.now());
-    if (wib.hour < 10) return false;
-    if (state.lastSentDateWib === wib.dateIso) return false;
-  } else if (pendingTotal <= 0 && !state.isApprover) {
-    // Tetap izinkan test notification bila pengguna menekan Tes Notifikasi
+    if (!state.enabled && !data.enabled) return false;
+    if (!state.isApprover && !data.isApprover) return false;
+    if (pendingTotal <= 0) return false;
+  }
+  if (typeof Notification !== 'undefined' && Notification.permission !== 'granted') return false;
+
+  const signature = String(data.signature || state.signature || ('total:' + pendingTotal));
+  if (!forceTest && state.lastNotifiedSig && state.lastNotifiedSig === signature) {
+    return false;
   }
 
-  if (Notification && Notification.permission !== 'granted') return false;
-  const title = pendingTotal > 0
-    ? `Mitra HRIS · ${pendingTotal} pengajuan menunggu persetujuan`
-    : 'Mitra HRIS · Tidak ada pengajuan tertunda';
-  const body = pendingTotal > 0
-    ? (state.summaryText || `${pendingTotal} pengajuan membutuhkan persetujuan Anda hari ini.`)
-    : 'Pengingat harian Approver (10:00 WIB) aktif. Semua antrean sudah bersih.';
-  const wibNow = getWibClock(Date.now());
+  const title = data.title || (pendingTotal > 0
+    ? `Mitra HRIS · ${pendingTotal} Pengajuan Masuk Perlu Persetujuan`
+    : 'Mitra HRIS · Notifikasi Persetujuan Aktif');
+  const body = data.body || data.summaryText || (pendingTotal > 0
+    ? (state.summaryText || `${pendingTotal} pengajuan karyawan menunggu keputusan Anda. Ketuk untuk membuka antrean approval.`)
+    : 'Uji notifikasi masuk Approver berhasil. Pengajuan baru akan langsung berbunyi dan muncul seperti pesan masuk.');
+  const iconUrl = new URL('./assets/pwa-192x192.png', RH_SCOPE_URL).href;
+
   await self.registration.showNotification(title, {
     body,
-    icon: new URL('./assets/pwa-192x192.png', RH_SCOPE_URL).href,
-    badge: new URL('./assets/pwa-192x192.png', RH_SCOPE_URL).href,
-    tag: forceTest ? 'mitra-approver-test' : ('mitra-approver-10wib-' + wibNow.dateIso),
-    renotify: !!forceTest,
+    icon: iconUrl,
+    badge: iconUrl,
+    tag: forceTest ? 'mitra-wa-approval-test' : ('mitra-wa-approval-' + signature.slice(0, 48)),
+    renotify: true,
+    requireInteraction: pendingTotal > 0,
+    vibrate: [180, 90, 180, 90, 260],
     data: { url: new URL('./?open=approvals', RH_SCOPE_URL).href }
   });
+
   if (!forceTest) {
-    await writeNotifState(Object.assign({}, state, { lastSentDateWib: wibNow.dateIso }));
+    await writeNotifState(Object.assign({}, state, {
+      lastNotifiedSig: signature,
+      lastNotifiedAt: Date.now()
+    }));
   }
   return true;
 }
@@ -216,7 +216,7 @@ async function cacheAssets() {
     try {
       const res = await fetch(new URL(u, RH_SCOPE_URL).href, { cache: 'no-store', credentials: 'same-origin' });
       if (res && res.ok) await cache.put(new URL(u, RH_SCOPE_URL).href, res);
-    } catch (_) { /* asset tetap diambil dari jaringan bila gagal */ }
+    } catch (_) {}
   }));
 }
 
@@ -243,7 +243,7 @@ self.addEventListener('activate', event => {
     const hasCurrentShell = await cacheFreshShell().catch(() => false);
     await self.clients.claim();
     if (!hasCurrentShell) {
-      console.warn('[Mitra SW] The network HTML release marker does not match. Previous caches are retained; pages are not forced to navigate.');
+      console.warn('[Mitra SW] The network HTML release marker does not match. Previous caches are retained.');
       return;
     }
     const names = await caches.keys();
@@ -296,8 +296,8 @@ self.addEventListener('message', event => {
       await applySwAppBadge(next.pendingTotal);
     })());
   }
-  if (data.type === 'APPROVER_REMINDER_CHECK') {
-    event.waitUntil(maybeShow10WibApproverNotification(!!data.forceTest));
+  if (data.type === 'SHOW_WA_APPROVAL_NOTIF' || data.type === 'APPROVER_REMINDER_CHECK') {
+    event.waitUntil(showIncomingApproverNotification(data));
   }
   if (data.type === 'CLIENT_RELEASE') {
     try {
@@ -311,8 +311,8 @@ self.addEventListener('message', event => {
 });
 
 self.addEventListener('periodicsync', event => {
-  if (event && (event.tag === 'mitra-approver-10wib' || event.tag === 'reholz-approver-10wib')) {
-    event.waitUntil(maybeShow10WibApproverNotification(false));
+  if (event && (event.tag === 'mitra-approver-sync' || event.tag === 'mitra-approver-poll')) {
+    event.waitUntil(showIncomingApproverNotification({ forceTest: false }));
   }
 });
 
@@ -354,7 +354,7 @@ async function findCachedShell(requestUrl) {
 
 function offlineResponse() {
   return new Response(
-    '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Mitra HRIS</title><body style="font-family:system-ui;padding:24px;background:#F4F3EF;color:#16181A"><h2 style="color:#0D5C6B">Mitra HRIS</h2><p>Aplikasi belum dapat dimuat. Periksa koneksi internet dan pastikan index.html serta sw.js versi yang sesuai sudah dipublikasikan pada direktori ini. Cache aplikasi sebelumnya tetap dipertahankan.</p></body>',
+    '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Mitra HRIS</title><body style="font-family:system-ui,-apple-system,sans-serif;padding:24px;background:#FFFFFF;color:#16191D;border-top:5px solid #E8611A;margin:0"><h2 style="color:#E8611A;margin-top:0">Mitra HRIS</h2><p style="color:#475569;line-height:1.5">Aplikasi belum dapat dimuat. Periksa koneksi internet dan pastikan index.html serta sw.js versi yang sesuai sudah dipublikasikan pada direktori ini.</p></body>',
     { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }, status: 503 }
   );
 }
