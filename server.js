@@ -288,15 +288,16 @@ app.post('/api/hris-bridge/pull', async (_req, res) => {
       Authorization: `Bearer ${env.mitraServiceKey}`
     };
     const [empRes, cpRes, ordRes, atkRes] = await Promise.all([
-      fetchJsonWithTimeout(`${env.mitraOrigin}/rest/v1/karyawan?select=id,nik,nama,departemen,jabatan&limit=1000`, { method: 'GET', headers }, 12000),
+      fetchJsonWithTimeout(`${env.mitraOrigin}/rest/v1/karyawan?select=id,employee_id,nama,organization,job_position&limit=1000`, { method: 'GET', headers }, 12000),
       fetchJsonWithTimeout(`${env.mitraOrigin}/rest/v1/driver_checkpoints?select=*&order=checkpoint_date.desc,checkpoint_at.desc&limit=1000`, { method: 'GET', headers }, 12000),
-      fetchJsonWithTimeout(`${env.mitraOrigin}/rest/v1/driver_orders?select=*&order=rencana_kebutuhan.desc,created_at.desc&limit=500`, { method: 'GET', headers }, 12000),
-      fetchJsonWithTimeout(`${env.mitraOrigin}/rest/v1/atk_orders?select=*&order=tanggal.desc,created_at.desc&limit=500`, { method: 'GET', headers }, 12000)
+      fetchJsonWithTimeout(`${env.mitraOrigin}/rest/v1/driver_orders?select=*&order=rencana_tanggal.desc,created_at.desc&limit=500`, { method: 'GET', headers }, 12000),
+      fetchJsonWithTimeout(`${env.mitraOrigin}/rest/v1/atk_orders?select=*&order=order_date.desc,created_at.desc&limit=500`, { method: 'GET', headers }, 12000)
     ]);
 
     const empMap = new Map();
     if (empRes.ok && Array.isArray(empRes.json)) {
       for (const e of empRes.json) {
+        if (e && e.employee_id) empMap.set(String(e.employee_id), e);
         if (e && e.id) empMap.set(String(e.id), e);
       }
     }
@@ -305,7 +306,7 @@ app.post('/api/hris-bridge/pull', async (_req, res) => {
       const emp = empMap.get(String(c.employee_id || '')) || {};
       return {
         ...c,
-        employee_no: c.employee_no || emp.nik || '',
+        employee_no: c.employee_no || emp.employee_id || c.employee_id || '',
         employee_name: c.employee_name || emp.nama || '',
         department: c.department || ''
       };
@@ -315,9 +316,10 @@ app.post('/api/hris-bridge/pull', async (_req, res) => {
       const emp = empMap.get(String(o.employee_id || '')) || {};
       return {
         ...o,
-        employee_no: o.employee_no || emp.nik || '',
+        employee_no: o.employee_no || emp.employee_id || o.employee_id || '',
         employee_name: o.employee_name || emp.nama || '',
-        department: o.department || emp.departemen || ''
+        department: o.department || emp.organization || '',
+        rencana_kebutuhan: o.rencana_kebutuhan || o.rencana_tanggal || ''
       };
     });
 
@@ -325,8 +327,9 @@ app.post('/api/hris-bridge/pull', async (_req, res) => {
       const emp = empMap.get(String(a.employee_id || '')) || {};
       return {
         ...a,
-        employee_no: a.employee_no || emp.nik || '',
-        employee_name: a.employee_name || emp.nama || ''
+        employee_no: a.employee_no || emp.employee_id || a.employee_id || '',
+        employee_name: a.employee_name || emp.nama || '',
+        tanggal: a.tanggal || a.order_date || ''
       };
     });
 
