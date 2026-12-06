@@ -57,6 +57,7 @@ import {
   validateDriverSchedules,
   reconcileDriverSchedulesAndAttendance,
   computeDriverDayMetrics,
+  normalizeHrisDriverOrders,
   DRIVER_SCHEDULE_IMPORT_HEADERS,
   DRIVER_REF_HEADERS,
   DRIVER_SCHEDULE_IMPORT_SAMPLE_ROWS,
@@ -139,6 +140,9 @@ const STATIONERY_STOCK_DRAFTS_KEY = 'hrga_atk_stock_drafts_v1';
 const STATIONERY_DEPTS_KEY = 'hrga_atk_departments_v1';
 const STATIONERY_MATERIAL_META_KEY = 'hrga_atk_material_meta_v1';
 const ATK_STOCK_CLEANUP_KEY = 'hrga_atk_stock_reset_v22';
+const HRIS_DRV_CHECKPOINTS_KEY = 'hrga_hris_driver_checkpoints_v1';
+const HRIS_DRV_ORDERS_KEY = 'hrga_hris_driver_orders_v1';
+const HRIS_ATK_ORDERS_KEY = 'hrga_hris_atk_orders_v1';
 const OPS_STATE_IDB_KEY = 'ops_state_snapshot';
 const OPS_STATE_TTL_MS = 120000;
 const OPS_STATE_IDB_MAX_AGE_MS = 15 * 60 * 1000;
@@ -489,11 +493,14 @@ function buildEmptyLiveOpsState() {
     conditionalHolidays: [],
     cutiBalances: [],
     driverSchedules: [],
+    driverCheckpoints: [],
+    driverOrders: [],
     driverReconciliations: [],
     driverAdjustments: { kurangGajiByDriver: {} },
     stationeryItems: [],
     stationeryDepartments,
     stationeryMovements: [],
+    hrisAtkOrders: [],
     stationeryPlanManual: readStoredPlanManual(),
     stationeryPrDrafts: readStoredPrDrafts(),
     stationeryStockDrafts: readStoredStockDrafts()
@@ -514,11 +521,14 @@ function buildInitialDemoOpsState() {
     conditionalHolidays: [],
     cutiBalances: structuredClone(SEED_CUTI_BALANCES),
     driverSchedules: structuredClone(SEED_DRIVER_SCHEDULES),
+    driverCheckpoints: [],
+    driverOrders: [],
     driverReconciliations: structuredClone(SEED_DRIVER_RECONCILIATIONS),
     driverAdjustments: structuredClone(SEED_DRIVER_ADJUSTMENTS),
     stationeryItems: normalizeStationeryItems(structuredClone(SEED_STATIONERY_ITEMS)),
     stationeryDepartments,
     stationeryMovements: structuredClone(SEED_STATIONERY_MOVEMENTS),
+    hrisAtkOrders: [],
     stationeryPlanManual: readStoredPlanManual(),
     stationeryPrDrafts: readStoredPrDrafts(),
     stationeryStockDrafts: readStoredStockDrafts()
@@ -557,11 +567,14 @@ export function readDemoOpsState() {
         conditionalHolidays: Array.isArray(raw.conditionalHolidays) ? raw.conditionalHolidays : [],
         cutiBalances: Array.isArray(raw.cutiBalances) ? raw.cutiBalances : structuredClone(SEED_CUTI_BALANCES),
         driverSchedules: Array.isArray(raw.driverSchedules) ? raw.driverSchedules : structuredClone(SEED_DRIVER_SCHEDULES),
+        driverCheckpoints: Array.isArray(raw.driverCheckpoints) ? raw.driverCheckpoints : [],
+        driverOrders: Array.isArray(raw.driverOrders) ? raw.driverOrders : [],
         driverReconciliations: Array.isArray(raw.driverReconciliations) ? raw.driverReconciliations : structuredClone(SEED_DRIVER_RECONCILIATIONS),
         driverAdjustments: raw.driverAdjustments && typeof raw.driverAdjustments === 'object' ? raw.driverAdjustments : structuredClone(SEED_DRIVER_ADJUSTMENTS),
         stationeryItems: atkItems,
         stationeryDepartments,
         stationeryMovements: atkMovements,
+        hrisAtkOrders: Array.isArray(raw.hrisAtkOrders) ? raw.hrisAtkOrders : [],
         stationeryPlanManual: raw.stationeryPlanManual && typeof raw.stationeryPlanManual === 'object'
           ? raw.stationeryPlanManual
           : readStoredPlanManual(),
@@ -596,7 +609,11 @@ async function fetchFreshLiveOpsState(sb) {
   const state = buildEmptyLiveOpsState();
   try {
     const settled = await Promise.allSettled([
-      sb.from('portal_settings').select('key,value').in('key', [OPS_SETTINGS_KEY, DRIVER_ADJUSTMENTS_KEY, STATIONERY_DEPTS_KEY, STATIONERY_PLAN_MANUAL_KEY, STATIONERY_PR_DRAFTS_KEY, STATIONERY_STOCK_DRAFTS_KEY, STATIONERY_MATERIAL_META_KEY]),
+      sb.from('portal_settings').select('key,value').in('key', [
+        OPS_SETTINGS_KEY, DRIVER_ADJUSTMENTS_KEY, STATIONERY_DEPTS_KEY,
+        STATIONERY_PLAN_MANUAL_KEY, STATIONERY_PR_DRAFTS_KEY, STATIONERY_STOCK_DRAFTS_KEY,
+        STATIONERY_MATERIAL_META_KEY, HRIS_DRV_CHECKPOINTS_KEY, HRIS_DRV_ORDERS_KEY, HRIS_ATK_ORDERS_KEY
+      ]),
       sb.from('attendance_calendar_days').select('*').order('cal_date', { ascending: true }),
       sb.from('attendance_upload_batches').select('*').order('created_at', { ascending: false }).limit(30),
       sb.from('attendance_raw_events').select('*').order('work_date', { ascending: false }).limit(2500),
@@ -633,12 +650,18 @@ async function fetchFreshLiveOpsState(sb) {
       const draftsRow = setRes.data.find(r => r.key === STATIONERY_PR_DRAFTS_KEY);
       const stockDraftsRow = setRes.data.find(r => r.key === STATIONERY_STOCK_DRAFTS_KEY);
       const matMetaRow = setRes.data.find(r => r.key === STATIONERY_MATERIAL_META_KEY);
+      const hrisCpRow = setRes.data.find(r => r.key === HRIS_DRV_CHECKPOINTS_KEY);
+      const hrisDrvOrdRow = setRes.data.find(r => r.key === HRIS_DRV_ORDERS_KEY);
+      const hrisAtkOrdRow = setRes.data.find(r => r.key === HRIS_ATK_ORDERS_KEY);
       if (opsRow?.value) state.settings = normalizeOpsSettings(opsRow.value);
       if (adjRow?.value && typeof adjRow.value === 'object') state.driverAdjustments = adjRow.value;
       if (Array.isArray(deptRow?.value)) deptRows = deptRow.value;
       if (planRow?.value && typeof planRow.value === 'object') state.stationeryPlanManual = planRow.value;
       if (Array.isArray(draftsRow?.value)) state.stationeryPrDrafts = draftsRow.value;
       if (Array.isArray(stockDraftsRow?.value)) state.stationeryStockDrafts = stockDraftsRow.value;
+      if (Array.isArray(hrisCpRow?.value)) state.driverCheckpoints = hrisCpRow.value;
+      if (Array.isArray(hrisDrvOrdRow?.value)) state.driverOrders = hrisDrvOrdRow.value;
+      if (Array.isArray(hrisAtkOrdRow?.value)) state.hrisAtkOrders = hrisAtkOrdRow.value;
       if (matMetaRow?.value && typeof matMetaRow.value === 'object') {
         materialMeta = { ...materialMeta, ...matMetaRow.value };
       }
@@ -2529,6 +2552,7 @@ export async function renderDriverScheduleView(host, ctx) {
             <h2>Daftar Jadwal Manual Driver (${state.driverSchedules.length})</h2>
           </div>
           <div class="ops-actions">
+            <button type="button" class="btn btn-secondary" id="ops-drv-hris-sync">Sync Checkpoint &amp; Order HRIS</button>
             <button type="button" class="btn btn-primary" id="ops-ds-open-modal">+ Tambah Jadwal</button>
           </div>
         </div>
@@ -2541,6 +2565,48 @@ export async function renderDriverScheduleView(host, ctx) {
             <tbody id="ops-ds-tbody"></tbody>
           </table>
         </div>
+      </div>
+
+      <div class="card ops-card">
+        <div class="ops-head">
+          <div>
+            <h3>Integrasi Mitra HRIS — Checkpoint Driver (${(state.driverCheckpoints || []).length}) &amp; Order Driver (${(state.driverOrders || []).length})</h3>
+            <small>Mode pembagian checkpoint aktif: <code>${esc(drvCfg.checkpointAllocationMode || 'retroactive_from_prev')}</code> (${drvCfg.checkpointRequireApproved !== false ? 'Hanya DISETUJUI' : 'Semua non-ditolak'}). Dapat diubah di System Settings &rarr; Driver.</small>
+          </div>
+          <div class="ops-actions">
+            <button type="button" class="btn btn-sm btn-secondary" id="ops-drv-hris-json">Import JSON Manual</button>
+          </div>
+        </div>
+        <div id="ops-drv-hris-json-box" style="display:none;margin-top:10px;padding:12px;border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc">
+          <div style="font-size:12px;font-weight:600;color:#0f172a;margin-bottom:6px">Tempel JSON array / object <code>{ driverCheckpoints, driverOrders }</code> dari ekspor Mitra HRIS:</div>
+          <textarea id="ops-drv-hris-json-input" class="input" rows="4" style="width:100%;font-family:monospace;font-size:12px" placeholder='{"driverCheckpoints":[...],"driverOrders":[...]}'></textarea>
+          <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px">
+            <button type="button" class="btn btn-sm btn-secondary" id="ops-drv-hris-json-cancel">Batal</button>
+            <button type="button" class="btn btn-sm btn-primary" id="ops-drv-hris-json-apply">Terapkan JSON</button>
+          </div>
+        </div>
+        ${(state.driverOrders || []).length ? `
+          <div class="table-wrap" style="margin-top:10px">
+            <table>
+              <thead>
+                <tr><th>No. Order</th><th>Rencana</th><th>Pemohon</th><th>Keperluan</th><th>Estimasi Jam</th><th>Status</th><th>Aksi</th></tr>
+              </thead>
+              <tbody>
+                ${normalizeHrisDriverOrders(state.driverOrders).slice(0, 20).map(ord => `
+                  <tr>
+                    <td><code>${esc(ord.request_no || '-')}</code></td>
+                    <td><b>${esc(ord.rencana_kebutuhan || '-')}</b></td>
+                    <td><b>${esc(ord.employee_name || ord.employee_no || '-')}</b><br><small>${esc(ord.department || '-')}</small></td>
+                    <td>${esc(ord.keperluan || '-')}</td>
+                    <td><code>${esc(ord.estimasi_start || '--:--')} – ${esc(ord.estimasi_selesai || '--:--')}</code></td>
+                    <td><span class="pill ${ord.status === 'DISETUJUI' ? 'green' : 'gold'}">${esc(ord.status)}</span></td>
+                    <td><button type="button" class="btn btn-sm btn-secondary ops-drv-order-to-sch" data-date="${esc(ord.rencana_kebutuhan)}" data-section="Support">Plot Jadwal</button></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        ` : '<p class="ops-empty-hint" style="margin-top:8px">Belum ada data Order Driver atau Checkpoint Driver dari Mitra HRIS. Klik <b>Sync Checkpoint &amp; Order HRIS</b> untuk menarik data terbaru.</p>'}
       </div>
     </div>
   `;
@@ -2896,6 +2962,88 @@ export async function renderDriverScheduleView(host, ctx) {
       showInlineBanner(host, 'Jadwal driver dihapus.', 'ok');
     }
   });
+  host.querySelector('#ops-drv-hris-sync')?.addEventListener('click', async btnEv => {
+    const btn = btnEv.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Menyinkronkan…';
+    try {
+      const resp = await fetch('/api/hris-bridge/pull', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.configured === false) {
+        showInlineBanner(host, data.message || 'Bridge server Mitra HRIS belum dikonfigurasi (.env MITRA_SUPABASE_URL & MITRA_SUPABASE_SERVICE_ROLE_KEY). Gunakan Import JSON Manual atau atur .env.', 'warn');
+        return;
+      }
+      if (!data.ok) throw new Error(data.error || 'Gagal menarik data Mitra HRIS.');
+      state.driverCheckpoints = Array.isArray(data.driverCheckpoints) ? data.driverCheckpoints : [];
+      state.driverOrders = normalizeHrisDriverOrders(data.driverOrders || []);
+      state.hrisAtkOrders = Array.isArray(data.atkOrders) ? data.atkOrders : state.hrisAtkOrders;
+      if (ctx.isDemoMode || !ctx.supabase) {
+        saveDemoOpsState(state);
+      } else {
+        await savePortalSettingsBatch(ctx.supabase, [
+          { key: HRIS_DRV_CHECKPOINTS_KEY, value: state.driverCheckpoints },
+          { key: HRIS_DRV_ORDERS_KEY, value: state.driverOrders },
+          { key: HRIS_ATK_ORDERS_KEY, value: state.hrisAtkOrders }
+        ]);
+        syncOpsStateCache(state, ctx);
+      }
+      await renderDriverScheduleView(host, ctx);
+      showInlineBanner(host, `Sinkronisasi Mitra HRIS berhasil: ${state.driverCheckpoints.length} Checkpoint Driver & ${state.driverOrders.length} Order Driver.`, 'ok');
+    } catch (err) {
+      showInlineBanner(host, formatAppError(err, 'Gagal sync Mitra HRIS.'), 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Sync Checkpoint & Order HRIS';
+    }
+  });
+
+  host.querySelector('#ops-drv-hris-json')?.addEventListener('click', () => {
+    const box = host.querySelector('#ops-drv-hris-json-box');
+    if (box) {
+      box.style.display = box.style.display === 'none' ? 'block' : 'none';
+      if (box.style.display === 'block') host.querySelector('#ops-drv-hris-json-input')?.focus();
+    }
+  });
+  host.querySelector('#ops-drv-hris-json-cancel')?.addEventListener('click', () => {
+    const box = host.querySelector('#ops-drv-hris-json-box');
+    if (box) box.style.display = 'none';
+  });
+  host.querySelector('#ops-drv-hris-json-apply')?.addEventListener('click', async () => {
+    const rawJson = String(host.querySelector('#ops-drv-hris-json-input')?.value || '').trim();
+    if (!rawJson) {
+      showInlineBanner(host, 'Tempel JSON Checkpoint / Order Driver terlebih dahulu.', 'warn');
+      return;
+    }
+    try {
+      const parsed = JSON.parse(rawJson);
+      const cps = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.driverCheckpoints) ? parsed.driverCheckpoints : []);
+      const ords = Array.isArray(parsed?.driverOrders) ? normalizeHrisDriverOrders(parsed.driverOrders) : (state.driverOrders || []);
+      state.driverCheckpoints = cps;
+      state.driverOrders = ords;
+      if (ctx.isDemoMode || !ctx.supabase) {
+        saveDemoOpsState(state);
+      } else {
+        await savePortalSettingsBatch(ctx.supabase, [
+          { key: HRIS_DRV_CHECKPOINTS_KEY, value: state.driverCheckpoints },
+          { key: HRIS_DRV_ORDERS_KEY, value: state.driverOrders }
+        ]);
+        syncOpsStateCache(state, ctx);
+      }
+      await renderDriverScheduleView(host, ctx);
+      showInlineBanner(host, `Import JSON berhasil: ${cps.length} checkpoint & ${ords.length} order.`, 'ok');
+    } catch (err) {
+      showInlineBanner(host, `JSON tidak valid: ${err?.message || err}`, 'error');
+    }
+  });
+
+  host.querySelectorAll('.ops-drv-order-to-sch').forEach(btn => {
+    btn.addEventListener('click', () => {
+      openDriverScheduleModal({
+        preDate: btn.dataset.date || getLocalTodayIso(),
+        preSection: btn.dataset.section || 'Support'
+      });
+    });
+  });
 }
 
 export async function renderDriverManagementView(host, ctx) {
@@ -2911,6 +3059,7 @@ export async function renderDriverManagementView(host, ctx) {
     halfPeriod,
     drivers: eligibleDrivers,
     schedules: state.driverSchedules,
+    driverCheckpoints: state.driverCheckpoints || [],
     rawEvents: state.rawEvents,
     reconciliations: state.driverReconciliations || [],
     calendarDays: state.calendarDays,
@@ -3021,7 +3170,13 @@ export async function renderDriverManagementView(host, ctx) {
     host.querySelector('#ops-drv-rec-tbody'),
     rec.rows,
     r => {
-      const deptSummary = r.schedules.map(s => `${s.section} (${s.start_time || '-'}-${s.end_time || 'Pulang'})`).join(' + ') || '-';
+      const deptSummary = r.cpSegments?.length
+        ? r.cpSegments.map(seg => {
+            const hh1 = `${String(Math.floor(seg.startMin / 60)).padStart(2, '0')}:${String(Math.floor(seg.startMin % 60)).padStart(2, '0')}`;
+            const hh2 = `${String(Math.floor(seg.endMin / 60)).padStart(2, '0')}:${String(Math.floor(seg.endMin % 60)).padStart(2, '0')}`;
+            return `[CP] ${seg.section} (${hh1}-${hh2})`;
+          }).join(' + ')
+        : (r.schedules.map(s => `${s.section} (${s.start_time || '-'}-${s.end_time || 'Pulang'})`).join(' + ') || '-');
       return `
         <tr>
           <td data-sort-value="${esc(r.work_date || '')}"><b>${esc(r.work_date)}</b><br><small>${esc(r.metrics.dayRule.dayLabel)}</small></td>
@@ -3321,6 +3476,8 @@ export async function renderStationeryInputView(host, ctx) {
             <h2>Stock Movement Input</h2>
           </div>
           <div class="ops-actions">
+            <button type="button" class="btn btn-secondary" id="ops-atk-hris-catalog">Sync Katalog &rarr; Mitra HRIS</button>
+            <button type="button" class="btn btn-secondary" id="ops-atk-hris-pull">Tarik Order ATK HRIS</button>
             <button type="button" class="btn btn-primary" id="ops-atk-open-modal">+ Tambah Transaksi</button>
           </div>
         </div>
@@ -3333,6 +3490,35 @@ export async function renderStationeryInputView(host, ctx) {
           </button>
         </div>
       </div>
+
+      ${(state.hrisAtkOrders || []).length ? `
+        <div class="card ops-card">
+          <div class="ops-head">
+            <div>
+              <h3>Antrean Order ATK dari Mitra HRIS (${(state.hrisAtkOrders || []).length})</h3>
+            </div>
+          </div>
+          <div class="table-wrap" style="margin-top:8px">
+            <table>
+              <thead><tr><th>Nomor Order</th><th>Tanggal</th><th>Type</th><th>Departemen</th><th>Pemohon</th><th>Item</th><th>Status</th><th>Aksi</th></tr></thead>
+              <tbody>
+                ${(state.hrisAtkOrders || []).slice(0, 20).map(ao => `
+                  <tr>
+                    <td><code>${esc(ao.order_no || '-')}</code></td>
+                    <td>${esc(String(ao.tx_date || '').slice(0, 10))}</td>
+                    <td><span class="pill ${ao.tx_type === 'IN' ? 'teal' : 'gold'}">${esc(ao.tx_type || 'OUT')}</span></td>
+                    <td><b>${esc(ao.department || '-')}</b></td>
+                    <td>${esc(ao.employee_name || ao.employee_no || '-')}</td>
+                    <td>${Array.isArray(ao.items) ? ao.items.length : 0} item</td>
+                    <td><span class="pill ${ao.status === 'DISETUJUI' ? 'green' : 'gold'}">${esc(ao.status || '-')}</span></td>
+                    <td><button type="button" class="btn btn-sm btn-secondary ops-atk-load-hris" data-order-no="${esc(ao.order_no || '')}">Buka di Form Input</button></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ` : ''}
 
       ${activeBodyCardHtml}
     </div>
@@ -4101,6 +4287,92 @@ export async function renderStationeryInputView(host, ctx) {
   });
 
   host.querySelector('#ops-atk-open-modal')?.addEventListener('click', () => openTransactionModal(null));
+
+  host.querySelector('#ops-atk-hris-catalog')?.addEventListener('click', async btnEv => {
+    const btn = btnEv.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Mengirim Katalog…';
+    try {
+      const resp = await fetch('/api/hris-bridge/sync-atk-catalog', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          departments: departments.map(d => ({ dept_code: d.dept_code, name: d.name })),
+          items: items.map(it => ({ item_code: it.item_code, item_name: it.item_name, unit: it.unit, current_stock: it.current_stock, min_stock: it.min_stock, is_active: it.is_active !== false }))
+        })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.configured === false) {
+        showInlineBanner(host, data.message || 'Bridge server Mitra HRIS belum dikonfigurasi pada .env server.', 'warn');
+        return;
+      }
+      if (!data.ok) throw new Error(data.error || 'Gagal menyinkronkan katalog ATK ke Mitra HRIS.');
+      showInlineBanner(host, `Katalog ATK (${departments.length} departemen, ${items.length} item) berhasil disinkronkan ke Mitra HRIS.`, 'ok');
+    } catch (err) {
+      showInlineBanner(host, formatAppError(err, 'Gagal sync katalog ATK ke Mitra HRIS.'), 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Sync Katalog → Mitra HRIS';
+    }
+  });
+
+  host.querySelector('#ops-atk-hris-pull')?.addEventListener('click', async btnEv => {
+    const btn = btnEv.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Menarik Order…';
+    try {
+      const resp = await fetch('/api/hris-bridge/pull', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.configured === false) {
+        showInlineBanner(host, data.message || 'Bridge server Mitra HRIS belum dikonfigurasi pada .env server.', 'warn');
+        return;
+      }
+      if (!data.ok) throw new Error(data.error || 'Gagal menarik Order ATK Mitra HRIS.');
+      state.hrisAtkOrders = Array.isArray(data.atkOrders) ? data.atkOrders : [];
+      state.driverCheckpoints = Array.isArray(data.driverCheckpoints) ? data.driverCheckpoints : state.driverCheckpoints;
+      state.driverOrders = Array.isArray(data.driverOrders) ? data.driverOrders : state.driverOrders;
+      if (ctx.isDemoMode || !ctx.supabase) saveDemoOpsState(state);
+      else {
+        await savePortalSettingsBatch(ctx.supabase, [{ key: HRIS_ATK_ORDERS_KEY, value: state.hrisAtkOrders }]);
+        syncOpsStateCache(state, ctx);
+      }
+      await renderStationeryInputView(host, ctx);
+      showInlineBanner(host, `${state.hrisAtkOrders.length} Order ATK dari Mitra HRIS dimuat.`, 'ok');
+    } catch (err) {
+      showInlineBanner(host, formatAppError(err, 'Gagal menarik Order ATK HRIS.'), 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Tarik Order ATK HRIS';
+    }
+  });
+
+  host.querySelectorAll('.ops-atk-load-hris').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const ordNo = btn.dataset.orderNo;
+      const ao = (state.hrisAtkOrders || []).find(x => String(x.order_no || '') === ordNo);
+      if (!ao) return;
+      const lines = (Array.isArray(ao.items) ? ao.items : []).map(ln => {
+        const matched = items.find(it => String(it.item_code) === String(ln.item_code) || String(it.item_name).toUpperCase() === String(ln.item_name || '').toUpperCase());
+        return {
+          item_id: matched?.id || '',
+          item_code: matched?.item_code || ln.item_code || '',
+          item_name: matched?.item_name || ln.item_name || '',
+          qty: Number(ln.qty || 1),
+          unit: matched?.unit || ln.unit || 'PCS',
+          notes: ln.notes || `Order Mitra HRIS (${ao.employee_name || ao.employee_no || ''})`
+        };
+      });
+      openTransactionModal({
+        id: `hris-${ao.order_no}`,
+        order_no: ao.order_no,
+        tx_date: String(ao.tx_date || todayIso).slice(0, 10),
+        tx_type: ao.tx_type === 'IN' ? 'IN' : 'OUT',
+        department: ao.department || 'HR GA',
+        status: 'draft',
+        lines
+      });
+    });
+  });
 }
 
 function renderAtkBarChartSvg(series, scaleMax, ticks) {
@@ -6467,6 +6739,7 @@ export async function getDashboardModuleSummary(ctx) {
     halfPeriod: currentHalfPeriod,
     drivers: eligibleDrivers,
     schedules: state.driverSchedules,
+    driverCheckpoints: state.driverCheckpoints || [],
     rawEvents: state.rawEvents,
     reconciliations: state.driverReconciliations || [],
     calendarDays: state.calendarDays,
@@ -6899,6 +7172,20 @@ export async function renderOpsSettingsView(host, ctx) {
             <label class="ops-field"><span>Warna Stabilo Label Section (Summary/Indoor/dll)</span><input id="set-drv-sec-hl" type="color" class="input" value="${esc(s.driver.sectionHighlightColor || '#ffff00')}" style="padding:3px 6px;height:38px"></label>
             <label class="ops-field"><span>Ekstra / 0.5j OT Hari Biasa (&gt;15j)</span><input id="set-drv-wk-ext" type="number" class="input" value="${s.driver.extraWeekdayHalfHourIncrement}"></label>
             <label class="ops-field"><span>Ekstra / 0.5j OT Hari Besar (&gt;12j)</span><input id="set-drv-hol-ext" type="number" class="input" value="${s.driver.extraHolidayHalfHourIncrement}"></label>
+            <label class="ops-field"><span>Mode Pembagian Checkpoint Driver (Mitra HRIS)</span>
+              <select id="set-drv-cp-mode" class="input">
+                <option value="retroactive_from_prev" ${s.driver.checkpointAllocationMode === 'retroactive_from_prev' ? 'selected' : ''}>Mundur sejak Absen / Checkpoint Sebelumnya (07:00&rarr;10:00 Indoor)</option>
+                <option value="forward_from_checkpoint" ${s.driver.checkpointAllocationMode === 'forward_from_checkpoint' ? 'selected' : ''}>Maju Mulai Jam Checkpoint</option>
+                <option value="manual_schedule_only" ${s.driver.checkpointAllocationMode === 'manual_schedule_only' ? 'selected' : ''}>Hanya Jadwal Manual (Abaikan Checkpoint)</option>
+              </select>
+            </label>
+            <label class="ops-field"><span>Sisa Jam Setelah Checkpoint Terakhir</span>
+              <select id="set-drv-cp-tail" class="input">
+                <option value="last_checkpoint" ${s.driver.checkpointTailFallback !== 'schedule_or_support' ? 'selected' : ''}>Ikuti Departemen Checkpoint Terakhir s/d Pulang</option>
+                <option value="schedule_or_support" ${s.driver.checkpointTailFallback === 'schedule_or_support' ? 'selected' : ''}>Kembali ke Jadwal Manual / Support</option>
+              </select>
+            </label>
+            <label class="ops-check"><input id="set-drv-cp-approved" type="checkbox" ${s.driver.checkpointRequireApproved !== false ? 'checked' : ''}> <span>Hanya Hitung Checkpoint Driver Berstatus DISETUJUI</span></label>
             <label class="ops-check"><input id="set-drv-confirmed" type="checkbox" ${s.driver.payrollRulesConfirmed ? 'checked' : ''}> <span>Aturan Payroll Driver Aktif</span></label>
           </div>
         </div>
@@ -7452,6 +7739,9 @@ export async function renderOpsSettingsView(host, ctx) {
           overtimeBreakDeductionHours: host.querySelector('#set-drv-brk-ded').value,
           reportLocationLabel: host.querySelector('#set-drv-loc').value,
           sectionHighlightColor: host.querySelector('#set-drv-sec-hl')?.value || '#ffff00',
+          checkpointAllocationMode: host.querySelector('#set-drv-cp-mode')?.value || 'retroactive_from_prev',
+          checkpointTailFallback: host.querySelector('#set-drv-cp-tail')?.value || 'last_checkpoint',
+          checkpointRequireApproved: Boolean(host.querySelector('#set-drv-cp-approved')?.checked),
           extraWeekdayHalfHourIncrement: host.querySelector('#set-drv-wk-ext').value,
           extraHolidayHalfHourIncrement: host.querySelector('#set-drv-hol-ext').value,
           payrollRulesConfirmed: host.querySelector('#set-drv-confirmed').checked,

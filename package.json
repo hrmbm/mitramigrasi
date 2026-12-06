@@ -1,8 +1,8 @@
 {
-  "name": "reholz-hris",
-  "version": "14.9.2",
+  "name": "mitra-hris",
+  "version": "15.0.0",
   "private": true,
-  "description": "Portal sistem terintegrasi untuk mengelola data karyawan ReHolz.",
+  "description": "Portal sistem terintegrasi untuk mengelola data karyawan PT. Mitra Binamandiri Makmur.",
   "scripts": {
     "dev": "node server.js",
     "start": "node server.js",

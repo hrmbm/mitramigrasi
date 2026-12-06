@@ -1,5 +1,29 @@
 const express = require('express');
+const fs = require('fs');
 const path = require('path');
+
+function loadLocalEnvFile() {
+  try {
+    const envPath = path.join(__dirname, '.env');
+    if (!fs.existsSync(envPath)) return;
+    const raw = fs.readFileSync(envPath, 'utf8');
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eqIdx = trimmed.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const key = trimmed.slice(0, eqIdx).trim();
+      let val = trimmed.slice(eqIdx + 1).trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      if (key && !(key in process.env)) {
+        process.env[key] = val;
+      }
+    }
+  } catch (_) {}
+}
+loadLocalEnvFile();
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -199,11 +223,173 @@ app.use(express.json({ limit: '1mb' }));
 
 app.use((req, res, next) => {
   const reqPath = decodeURIComponent(req.path || '');
-  if (/^\/(?:database|tests|\.git|\.aistudio)(?:\/|$)/i.test(reqPath)
-      || /^\/(?:PROGRESS_ANALYSIS\.md|AI_CONTEXT)/i.test(reqPath)) {
+  if (/^\/(?:database|tests|\.git|\.aistudio|\.env)(?:\/|\..*)?$/i.test(reqPath)
+      || /^\/(?:PROGRESS_ANALYSIS\.md|PROGRESS\.md|AI_CONTEXT)/i.test(reqPath)) {
     return res.status(404).end();
   }
   next();
+});
+
+app.get('/api/migration/full-sql', (_req, res) => {
+  const sqlPath = path.join(__dirname, 'database', 'mitra', 'FULL_MITRA_SCHEMA.sql');
+  if (!fs.existsSync(sqlPath)) {
+    return res.status(404).json({ ok: false, error: 'File FULL_MITRA_SCHEMA.sql tidak ditemukan.' });
+  }
+  res.setHeader('Content-Type', 'application/sql; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="FULL_MITRA_SCHEMA.sql"');
+  return res.sendFile(sqlPath);
+});
+
+function getHrisBridgeEnv() {
+  const mitraUrl = String(process.env.MITRA_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const mitraServiceKey = String(process.env.MITRA_SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const wsUrl = String(process.env.WORKSPACE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const wsServiceKey = String(process.env.WORKSPACE_SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const mitraCheck = mitraUrl ? validateSupabaseOrigin(mitraUrl) : { ok: false };
+  const wsCheck = wsUrl ? validateSupabaseOrigin(wsUrl) : { ok: false };
+  return {
+    mitraConfigured: !!(mitraCheck.ok && mitraServiceKey),
+    mitraOrigin: mitraCheck.ok ? mitraCheck.origin : '',
+    mitraServiceKey,
+    workspaceConfigured: !!(wsCheck.ok && wsServiceKey),
+    workspaceOrigin: wsCheck.ok ? wsCheck.origin : '',
+    wsServiceKey
+  };
+}
+
+app.get('/api/hris-bridge/status', (_req, res) => {
+  const env = getHrisBridgeEnv();
+  return res.json({
+    ok: true,
+    configured: env.mitraConfigured,
+    mitraConfigured: env.mitraConfigured,
+    workspaceConfigured: env.workspaceConfigured,
+    mitraOrigin: env.mitraOrigin || null,
+    workspaceOrigin: env.workspaceOrigin || null,
+    message: env.mitraConfigured
+      ? 'Bridge server Mitra HRIS aktif dan siap menyinkronkan Checkpoint Driver, Order Driver, dan Order ATK.'
+      : 'Bridge server belum dikonfigurasi di .env (MITRA_SUPABASE_URL & MITRA_SUPABASE_SERVICE_ROLE_KEY). Gunakan Import JSON Manual atau atur .env.'
+  });
+});
+
+app.post('/api/hris-bridge/pull', async (_req, res) => {
+  try {
+    const env = getHrisBridgeEnv();
+    if (!env.mitraConfigured) {
+      return res.json({
+        ok: false,
+        configured: false,
+        message: 'Bridge server belum dikonfigurasi di .env (MITRA_SUPABASE_URL & MITRA_SUPABASE_SERVICE_ROLE_KEY). Gunakan Import JSON Manual.'
+      });
+    }
+    const headers = {
+      Accept: 'application/json',
+      apikey: env.mitraServiceKey,
+      Authorization: `Bearer ${env.mitraServiceKey}`
+    };
+    const [empRes, cpRes, ordRes, atkRes] = await Promise.all([
+      fetchJsonWithTimeout(`${env.mitraOrigin}/rest/v1/karyawan?select=id,nik,nama,departemen,jabatan&limit=1000`, { method: 'GET', headers }, 12000),
+      fetchJsonWithTimeout(`${env.mitraOrigin}/rest/v1/driver_checkpoints?select=*&order=checkpoint_date.desc,checkpoint_at.desc&limit=1000`, { method: 'GET', headers }, 12000),
+      fetchJsonWithTimeout(`${env.mitraOrigin}/rest/v1/driver_orders?select=*&order=rencana_kebutuhan.desc,created_at.desc&limit=500`, { method: 'GET', headers }, 12000),
+      fetchJsonWithTimeout(`${env.mitraOrigin}/rest/v1/atk_orders?select=*&order=tanggal.desc,created_at.desc&limit=500`, { method: 'GET', headers }, 12000)
+    ]);
+
+    const empMap = new Map();
+    if (empRes.ok && Array.isArray(empRes.json)) {
+      for (const e of empRes.json) {
+        if (e && e.id) empMap.set(String(e.id), e);
+      }
+    }
+
+    const driverCheckpoints = (cpRes.ok && Array.isArray(cpRes.json) ? cpRes.json : []).map((c) => {
+      const emp = empMap.get(String(c.employee_id || '')) || {};
+      return {
+        ...c,
+        employee_no: c.employee_no || emp.nik || '',
+        employee_name: c.employee_name || emp.nama || '',
+        department: c.department || ''
+      };
+    });
+
+    const driverOrders = (ordRes.ok && Array.isArray(ordRes.json) ? ordRes.json : []).map((o) => {
+      const emp = empMap.get(String(o.employee_id || '')) || {};
+      return {
+        ...o,
+        employee_no: o.employee_no || emp.nik || '',
+        employee_name: o.employee_name || emp.nama || '',
+        department: o.department || emp.departemen || ''
+      };
+    });
+
+    const atkOrders = (atkRes.ok && Array.isArray(atkRes.json) ? atkRes.json : []).map((a) => {
+      const emp = empMap.get(String(a.employee_id || '')) || {};
+      return {
+        ...a,
+        employee_no: a.employee_no || emp.nik || '',
+        employee_name: a.employee_name || emp.nama || ''
+      };
+    });
+
+    return res.json({
+      ok: true,
+      configured: true,
+      pulledAt: new Date().toISOString(),
+      driverCheckpoints,
+      driverOrders,
+      atkOrders
+    });
+  } catch (err) {
+    return res.status(502).json({
+      ok: false,
+      configured: true,
+      error: err && err.message ? err.message : 'Gagal menarik data bridge dari Mitra HRIS.'
+    });
+  }
+});
+
+app.post('/api/hris-bridge/sync-atk-catalog', async (req, res) => {
+  try {
+    const env = getHrisBridgeEnv();
+    if (!env.mitraConfigured) {
+      return res.json({
+        ok: false,
+        configured: false,
+        message: 'Bridge server belum dikonfigurasi di .env (MITRA_SUPABASE_URL & MITRA_SUPABASE_SERVICE_ROLE_KEY).'
+      });
+    }
+    const body = (req && req.body && typeof req.body === 'object') ? req.body : {};
+    const departments = Array.isArray(body.departments) ? body.departments : [];
+    const items = Array.isArray(body.items) ? body.items : [];
+    const rpcResp = await fetchJsonWithTimeout(
+      `${env.mitraOrigin}/rest/v1/rpc/rh_sync_atk_catalog`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          apikey: env.mitraServiceKey,
+          Authorization: `Bearer ${env.mitraServiceKey}`
+        },
+        body: JSON.stringify({
+          p_departments: departments,
+          p_items: items
+        })
+      },
+      15000
+    );
+    if (!rpcResp.ok) {
+      return res.status(rpcResp.status || 502).json({
+        ok: false,
+        error: rpcResp.error || (rpcResp.json && rpcResp.json.message) || `HTTP ${rpcResp.status}`
+      });
+    }
+    return res.json({ ok: true, configured: true, result: rpcResp.json });
+  } catch (err) {
+    return res.status(502).json({
+      ok: false,
+      error: err && err.message ? err.message : 'Gagal menyinkronkan katalog ATK ke Mitra HRIS.'
+    });
+  }
 });
 
 app.post('/api/migration/probe', async (req, res) => {
@@ -536,9 +722,10 @@ async function syncSupabaseDataAndStorage(cfg) {
 
   const priorityOrder = [
     'lokasi_kantor', 'master_cuti', 'rh_app_rules', 'hris_feature_migrations',
+    'atk_departments', 'atk_catalog_items',
     'karyawan', 'karyawan_face_history', 'karyawan_kontrak_history', 'karyawan_jabatan_history',
     'karyawan_pendidikan_history', 'karyawan_keluarga', 'karyawan_darurat',
-    'absensi', 'pengajuan_cuti', 'reimbursement_requests', 'sales_checkpoints',
+    'absensi', 'pengajuan_cuti', 'driver_checkpoints', 'driver_orders', 'atk_orders',
     'notifikasi', 'activity_logs'
   ];
   const targetTableSet = new Set(targetTables);
@@ -671,7 +858,7 @@ app.get('*', (req, res) => {
 
 if (require.main === module) {
   app.listen(PORT, HOST, () => {
-    console.log(`ReHolz HRIS server listening on http://${HOST}:${PORT}`);
+    console.log(`Mitra HRIS server listening on http://${HOST}:${PORT}`);
   });
 }
 

@@ -923,6 +923,7 @@ export async function renderDriverReportsView(host, ctx, helpers) {
     halfPeriod,
     drivers: eligibleDrivers,
     schedules: state.driverSchedules,
+    driverCheckpoints: state.driverCheckpoints || [],
     rawEvents: state.rawEvents,
     reconciliations: state.driverReconciliations || [],
     adjustmentsByPeriod: state.driverAdjustments,

@@ -351,6 +351,9 @@ export const DEFAULT_OPS_SETTINGS = {
       R: 'RADIN'
     },
     sectionHighlightColor: '#ffff00',
+    checkpointAllocationMode: 'retroactive_from_prev', // 'retroactive_from_prev' | 'forward_from_checkpoint' | 'manual_schedule_only'
+    checkpointRequireApproved: true,
+    checkpointTailFallback: 'last_checkpoint', // 'last_checkpoint' | 'schedule_or_support'
     signatories: structuredClone(DEFAULT_SIGNATORIES),
     weekdayOvertimeTariff: structuredClone(DEFAULT_WEEKDAY_OVERTIME_TARIFF),
     holidayOvertimeTariff: structuredClone(DEFAULT_HOLIDAY_OVERTIME_TARIFF)
@@ -678,6 +681,13 @@ export function normalizeOpsSettings(raw = {}) {
       sectionHighlightColor: /^#[0-9a-fA-F]{3,8}$/.test(String(drv.sectionHighlightColor || '').trim())
         ? String(drv.sectionHighlightColor).trim()
         : (drv.sectionHighlightColor === '' ? '' : defDrv.sectionHighlightColor),
+      checkpointAllocationMode: ['retroactive_from_prev', 'forward_from_checkpoint', 'manual_schedule_only'].includes(drv.checkpointAllocationMode)
+        ? drv.checkpointAllocationMode
+        : defDrv.checkpointAllocationMode,
+      checkpointRequireApproved: drv.checkpointRequireApproved !== false,
+      checkpointTailFallback: ['last_checkpoint', 'schedule_or_support'].includes(drv.checkpointTailFallback)
+        ? drv.checkpointTailFallback
+        : defDrv.checkpointTailFallback,
       signatories: normalizeSignatories(drv.signatories),
       weekdayOvertimeTariff: normalizeTariffRows(drv.weekdayOvertimeTariff, DEFAULT_WEEKDAY_OVERTIME_TARIFF),
       holidayOvertimeTariff: normalizeTariffRows(drv.holidayOvertimeTariff, DEFAULT_HOLIDAY_OVERTIME_TARIFF)

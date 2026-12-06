@@ -450,6 +450,245 @@ function resolveSectionForMinute(minuteOffset, segments = [], fallbackSection = 
   return fallbackSection;
 }
 
+export function parseCheckpointWibInfo(cp = {}) {
+  if (!cp || typeof cp !== 'object') return { dateIso: '', minutes: null, hhmm: '' };
+  const explicitDate = String(cp.checkpoint_date || cp.work_date || '').slice(0, 10);
+  const explicitTime = String(cp.checkpoint_time || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(explicitDate) && /^\d{1,2}:\d{2}/.test(explicitTime)) {
+    const mins = timeToMinutes(explicitTime);
+    if (mins !== null) {
+      return {
+        dateIso: explicitDate,
+        minutes: mins,
+        hhmm: `${pad2(Math.floor(mins / 60) % 24)}:${pad2(Math.floor(mins % 60))}`
+      };
+    }
+  }
+  const rawTs = String(cp.checkpoint_at || cp.created_at || '').trim();
+  if (rawTs) {
+    const ms = Date.parse(rawTs);
+    if (Number.isFinite(ms)) {
+      const wibMs = ms + (7 * 3600000);
+      const d = new Date(wibMs);
+      const dateIso = d.toISOString().slice(0, 10);
+      const hh = d.getUTCHours();
+      const mm = d.getUTCMinutes();
+      const ss = d.getUTCSeconds();
+      const mins = hh * 60 + mm + (ss / 60);
+      return {
+        dateIso: /^\d{4}-\d{2}-\d{2}$/.test(explicitDate) ? explicitDate : dateIso,
+        minutes: mins,
+        hhmm: `${pad2(hh)}:${pad2(mm)}`
+      };
+    }
+  }
+  return { dateIso: explicitDate, minutes: null, hhmm: '' };
+}
+
+export function convertDriverCheckpointsToSegments({
+  checkpoints = [],
+  effStartMin = 420,
+  effEndMin = 1020,
+  workDate = '',
+  daySchedules = [],
+  settings = DEFAULT_OPS_SETTINGS
+} = {}) {
+  const cfg = normalizeOpsSettings(settings).driver;
+  const mode = cfg.checkpointAllocationMode || 'retroactive_from_prev';
+  if (mode === 'manual_schedule_only') return [];
+
+  const allowedSections = Array.isArray(cfg.sections) && cfg.sections.length
+    ? cfg.sections
+    : ['Support', 'Indoor', 'Outdoor', 'Radin'];
+  const requireApproved = cfg.checkpointRequireApproved !== false;
+  const tailFallback = cfg.checkpointTailFallback || 'last_checkpoint';
+  const workMs = workDate ? Date.parse(`${workDate}T00:00:00Z`) : NaN;
+
+  const valid = [];
+  for (const cp of checkpoints || []) {
+    if (!cp || typeof cp !== 'object') continue;
+    const statusUp = String(cp.status || 'DISETUJUI').trim().toUpperCase();
+    const cancelUp = String(cp.cancel_status || '').trim().toUpperCase();
+    if (statusUp === 'DITOLAK' || statusUp === 'DIBATALKAN' || cancelUp === 'DISETUJUI') continue;
+    if (requireApproved && statusUp !== 'DISETUJUI') continue;
+
+    const info = parseCheckpointWibInfo(cp);
+    if (info.minutes === null) continue;
+
+    let absMin = info.minutes;
+    if (workDate && info.dateIso && info.dateIso !== workDate && Number.isFinite(workMs)) {
+      const cpMs = Date.parse(`${info.dateIso}T00:00:00Z`);
+      if (Number.isFinite(cpMs)) {
+        const dayDiff = Math.round((cpMs - workMs) / 86400000);
+        if (dayDiff < 0 || dayDiff > 1) continue;
+        absMin += dayDiff * 1440;
+      }
+    }
+
+    const section = normalizeDriverSectionName(cp.department || cp.section || 'Support', allowedSections);
+    valid.push({
+      min: absMin,
+      section,
+      code: DRIVER_SECTION_CODES[section] || section[0] || 'S',
+      activity: String(cp.keterangan || cp.notes || '').trim(),
+      seq: Number(cp.seq_no || 0)
+    });
+  }
+
+  if (!valid.length) return [];
+  valid.sort((a, b) => a.min - b.min || a.seq - b.seq);
+
+  // Deduplicate checkpoints with near-identical timestamp (keep latest)
+  const deduped = [];
+  for (const cp of valid) {
+    const prev = deduped[deduped.length - 1];
+    if (prev && Math.abs(cp.min - prev.min) < 0.01) {
+      deduped[deduped.length - 1] = cp;
+    } else {
+      deduped.push(cp);
+    }
+  }
+
+  const endBound = Math.max(effEndMin, effStartMin + 1);
+  const manualSegs = getScheduleBlocksRange(daySchedules, effStartMin, endBound);
+  const scheduleFallbackSec = daySchedules[0]?.section || 'Support';
+
+  const appendTailSegments = (fromMin, toMin, lastCpSection) => {
+    const out = [];
+    if (toMin <= fromMin) return out;
+    if (tailFallback === 'schedule_or_support') {
+      if (manualSegs.length) {
+        for (const ms of manualSegs) {
+          const ovS = Math.max(fromMin, ms.startMin);
+          const ovE = Math.min(toMin, ms.endMin);
+          if (ovE > ovS) {
+            out.push({
+              section: ms.section,
+              code: DRIVER_SECTION_CODES[ms.section] || ms.code || 'S',
+              startMin: ovS,
+              endMin: ovE,
+              activity: ms.activity || 'Jadwal Manual',
+              source: 'schedule_tail'
+            });
+          }
+        }
+        if (out.length) return out;
+      }
+      out.push({
+        section: scheduleFallbackSec,
+        code: DRIVER_SECTION_CODES[scheduleFallbackSec] || 'S',
+        startMin: fromMin,
+        endMin: toMin,
+        activity: 'Tail Fallback',
+        source: 'checkpoint_tail'
+      });
+      return out;
+    }
+    out.push({
+      section: lastCpSection,
+      code: DRIVER_SECTION_CODES[lastCpSection] || 'S',
+      startMin: fromMin,
+      endMin: toMin,
+      activity: 'Kelanjutan Checkpoint Terakhir',
+      source: 'checkpoint_tail'
+    });
+    return out;
+  };
+
+  const segments = [];
+  if (mode === 'retroactive_from_prev') {
+    let cursor = effStartMin;
+    for (const cp of deduped) {
+      const cpBound = Math.min(endBound, Math.max(effStartMin, cp.min));
+      if (cpBound > cursor) {
+        segments.push({
+          section: cp.section,
+          code: cp.code,
+          startMin: cursor,
+          endMin: cpBound,
+          activity: cp.activity || `Checkpoint ${cp.section}`,
+          source: 'driver_checkpoint'
+        });
+        cursor = cpBound;
+      }
+    }
+    if (cursor < endBound) {
+      const lastCpSec = deduped[deduped.length - 1].section;
+      segments.push(...appendTailSegments(cursor, endBound, lastCpSec));
+    }
+    return segments;
+  }
+
+  // forward_from_checkpoint
+  const firstBound = Math.min(endBound, Math.max(effStartMin, deduped[0].min));
+  if (firstBound > effStartMin) {
+    if (manualSegs.length) {
+      for (const ms of manualSegs) {
+        const ovS = Math.max(effStartMin, ms.startMin);
+        const ovE = Math.min(firstBound, ms.endMin);
+        if (ovE > ovS) {
+          segments.push({
+            section: ms.section,
+            code: ms.code,
+            startMin: ovS,
+            endMin: ovE,
+            activity: ms.activity || 'Jadwal Awal',
+            source: 'schedule_lead'
+          });
+        }
+      }
+    }
+    if (!segments.length) {
+      segments.push({
+        section: scheduleFallbackSec,
+        code: DRIVER_SECTION_CODES[scheduleFallbackSec] || 'S',
+        startMin: effStartMin,
+        endMin: firstBound,
+        activity: 'Sebelum Checkpoint Pertama',
+        source: 'checkpoint_lead'
+      });
+    }
+  }
+  for (let i = 0; i < deduped.length; i++) {
+    const cur = deduped[i];
+    const next = deduped[i + 1];
+    const segStart = Math.max(effStartMin, cur.min);
+    const segEnd = next ? Math.min(endBound, Math.max(segStart, next.min)) : endBound;
+    if (segEnd > segStart) {
+      segments.push({
+        section: cur.section,
+        code: cur.code,
+        startMin: segStart,
+        endMin: segEnd,
+        activity: cur.activity || `Checkpoint ${cur.section}`,
+        source: 'driver_checkpoint'
+      });
+    }
+  }
+  return segments;
+}
+
+export function normalizeHrisDriverOrders(orders = []) {
+  return (Array.isArray(orders) ? orders : [])
+    .filter(o => o && typeof o === 'object')
+    .map(o => ({
+      id: String(o.id || ''),
+      request_no: String(o.request_no || '').trim(),
+      employee_id: String(o.employee_id || ''),
+      employee_no: String(o.employee_no || o.employee_nik || '').trim(),
+      employee_name: String(o.employee_name || o.requester_name || '').trim(),
+      department: String(o.department || '').trim(),
+      rencana_kebutuhan: String(o.rencana_kebutuhan || '').slice(0, 10),
+      keperluan: String(o.keperluan || '').trim(),
+      estimasi_start: String(o.estimasi_start || '').slice(0, 5),
+      estimasi_selesai: String(o.estimasi_selesai || '').slice(0, 5),
+      status: String(o.status || 'PENDING_ATASAN').trim().toUpperCase(),
+      cancel_status: String(o.cancel_status || '').trim().toUpperCase(),
+      created_at: String(o.created_at || '')
+    }))
+    .sort((a, b) => String(b.rencana_kebutuhan || '').localeCompare(String(a.rencana_kebutuhan || '')) || String(b.created_at || '').localeCompare(String(a.created_at || '')));
+}
+
 function allocateDayAcrossDepartments({
   workDate,
   effIn,
@@ -457,6 +696,7 @@ function allocateDayAcrossDepartments({
   checkoutDate,
   isOvernight,
   daySchedules,
+  dayCheckpoints = [],
   metrics,
   settings
 }) {
@@ -482,8 +722,16 @@ function allocateDayAcrossDepartments({
 
   const sMin = timeToMinutes(effIn) ?? 420;
   const eMinAbs = sMin + metrics.totalMinutes;
-  const segments = getScheduleBlocksRange(daySchedules, sMin, eMinAbs);
-  const fallbackSection = daySchedules[0]?.section || 'Support';
+  const cpSegments = convertDriverCheckpointsToSegments({
+    checkpoints: dayCheckpoints,
+    effStartMin: sMin,
+    effEndMin: eMinAbs,
+    workDate,
+    daySchedules,
+    settings
+  });
+  const segments = cpSegments.length ? cpSegments : getScheduleBlocksRange(daySchedules, sMin, eMinAbs);
+  const fallbackSection = segments[0]?.section || daySchedules[0]?.section || 'Support';
 
   const normalQuotaMin = Math.round(metrics.dayRule.normalQuotaHours * 60);
   const step = 15; // 15-min precision for department split
@@ -558,6 +806,7 @@ export function reconcileDriverSchedulesAndAttendance({
   halfPeriod = 'P1',
   drivers = [],
   schedules = [],
+  driverCheckpoints = [],
   rawEvents = [],
   reconciliations = [],
   calendarDays = [],
@@ -596,6 +845,18 @@ export function reconcileDriverSchedulesAndAttendance({
     schedMap.set(k, list);
   }
 
+  const cpMap = new Map();
+  for (const cp of driverCheckpoints || []) {
+    const nikVal = cp?.employee_no || cp?.employee_nik || '';
+    if (!nikVal) continue;
+    const info = parseCheckpointWibInfo(cp);
+    if (!info.dateIso) continue;
+    const k = `${compactNik(nikVal)}|${info.dateIso}`;
+    const list = cpMap.get(k) || [];
+    list.push(cp);
+    cpMap.set(k, list);
+  }
+
   const rows = [];
   const anomalies = [];
 
@@ -603,6 +864,7 @@ export function reconcileDriverSchedulesAndAttendance({
     const nikKey = compactNik(drv.employee_no);
     for (const workDate of win.dates) {
       const daySchedules = schedMap.get(`${nikKey}|${workDate}`) || [];
+      const dayCheckpoints = cpMap.get(`${nikKey}|${workDate}`) || [];
       const ev = eventMap.get(`${nikKey}|${workDate}`) || null;
       const rec = recMap.get(`${nikKey}|${workDate}`) || null;
 
@@ -616,6 +878,25 @@ export function reconcileDriverSchedulesAndAttendance({
       const punchIn = ev?.check_in ? String(ev.check_in).slice(0, 5) : '';
       const punchOut = ev?.check_out ? String(ev.check_out).slice(0, 5) : '';
 
+      const effIn = rec?.actual_check_in || punchIn || schStart || '';
+      const effOut = rec?.actual_check_out || punchOut || schEnd || '';
+      const effOutDate = rec?.checkout_date || workDate;
+      const isOvernight = Boolean(rec?.is_overnight || (effOutDate && effOutDate > workDate));
+
+      const sMinTest = timeToMinutes(effIn) ?? 420;
+      const durTest = calculateDurationMinutes(workDate, effIn, effOutDate, effOut, isOvernight);
+      const cpSegmentsPreview = dayCheckpoints.length
+        ? convertDriverCheckpointsToSegments({
+            checkpoints: dayCheckpoints,
+            effStartMin: sMinTest,
+            effEndMin: sMinTest + Math.max(0, durTest),
+            workDate,
+            daySchedules,
+            settings
+          })
+        : [];
+      const hasCpCoverage = cpSegmentsPreview.length > 0;
+
       let anomalyType = '';
       let anomalyMessage = '';
       if (rec?.resolved) {
@@ -623,9 +904,9 @@ export function reconcileDriverSchedulesAndAttendance({
       } else if (punchIn && !punchOut) {
         anomalyType = 'MISSING_CHECKOUT';
         anomalyMessage = 'Clock-In ada tanpa Clock-Out (kemungkinan lembur lewat hari / lupa tap pulang)';
-      } else if (ev && !daySchedules.length) {
+      } else if (ev && !daySchedules.length && !hasCpCoverage) {
         anomalyType = 'NO_SCHEDULE';
-        anomalyMessage = 'Ada tap absensi tapi belum ada Jadwal Manual Driver (Departemen S/I/O/R belum diplot)';
+        anomalyMessage = 'Ada tap absensi tapi belum ada Jadwal Manual Driver maupun Checkpoint Driver (Departemen S/I/O/R belum diplot)';
       } else if (daySchedules.length && !ev) {
         anomalyType = 'NO_ATTENDANCE';
         anomalyMessage = 'Ada Jadwal Manual Driver tapi belum ada data tap absensi mesin';
@@ -636,11 +917,6 @@ export function reconcileDriverSchedulesAndAttendance({
           anomalyMessage = `Jam tap masuk (${punchIn}) selisih > 60 menit dari jadwal (${schStart})`;
         }
       }
-
-      const effIn = rec?.actual_check_in || punchIn || schStart || '';
-      const effOut = rec?.actual_check_out || punchOut || schEnd || '';
-      const effOutDate = rec?.checkout_date || workDate;
-      const isOvernight = Boolean(rec?.is_overnight || (effOutDate && effOutDate > workDate));
 
       const metrics = computeDriverDayMetrics({
         workDate,
@@ -659,6 +935,7 @@ export function reconcileDriverSchedulesAndAttendance({
         checkoutDate: effOutDate,
         isOvernight,
         daySchedules,
+        dayCheckpoints,
         metrics,
         settings
       });
@@ -669,6 +946,8 @@ export function reconcileDriverSchedulesAndAttendance({
         employee_no: drv.employee_no,
         driver_name: drv.full_name,
         schedules: daySchedules,
+        checkpoints: dayCheckpoints,
+        cpSegments: cpSegmentsPreview,
         rawEvent: ev,
         reconciliation: rec,
         punchIn,
@@ -679,7 +958,9 @@ export function reconcileDriverSchedulesAndAttendance({
         effectiveOut: effOut,
         checkoutDate: effOutDate,
         isOvernight,
-        sourceUsed: rec?.resolved ? 'abnormal_override' : (ev ? 'attendance_machine' : 'manual_schedule'),
+        sourceUsed: rec?.resolved
+          ? 'abnormal_override'
+          : (hasCpCoverage ? 'driver_checkpoint' : (ev ? 'attendance_machine' : 'manual_schedule')),
         anomalyType,
         anomalyMessage,
         isResolved: Boolean(rec?.resolved),
@@ -728,8 +1009,18 @@ export function buildDriverTimeChecksheetData({
       const ovEnd = Math.min(slot.endMin + 1, eMin);
       if (ovEnd <= ovStart) return '';
 
-      const segments = getScheduleBlocksRange(rec.schedules, sMin, eMin);
-      const sec = resolveSectionForMinute((ovStart + ovEnd) / 2, segments, rec.schedules[0]?.section || 'Support');
+      const cpSegs = Array.isArray(rec.checkpoints) && rec.checkpoints.length
+        ? convertDriverCheckpointsToSegments({
+            checkpoints: rec.checkpoints,
+            effStartMin: sMin,
+            effEndMin: eMin,
+            workDate: dateStr,
+            daySchedules: rec.schedules,
+            settings
+          })
+        : [];
+      const segments = cpSegs.length ? cpSegs : getScheduleBlocksRange(rec.schedules, sMin, eMin);
+      const sec = resolveSectionForMinute((ovStart + ovEnd) / 2, segments, segments[0]?.section || rec.schedules[0]?.section || 'Support');
       return DRIVER_SECTION_CODES[sec] || 'S';
     });
     return { ...slot, cells };
@@ -770,6 +1061,7 @@ export function calculateDriverPayrollPeriod({
   halfPeriod = 'P1',
   drivers = [],
   schedules = [],
+  driverCheckpoints = [],
   rawEvents = [],
   reconciliations = [],
   adjustmentsByPeriod = {},
@@ -787,6 +1079,7 @@ export function calculateDriverPayrollPeriod({
     halfPeriod,
     drivers,
     schedules,
+    driverCheckpoints,
     rawEvents,
     reconciliations,
     calendarDays,

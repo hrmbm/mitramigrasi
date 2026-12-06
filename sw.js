@@ -1,30 +1,27 @@
-/* ReHolz HRIS Service Worker v96.
+/* Mitra HRIS Service Worker v97.
  * GitHub Pages deployment: publish this file beside index.html as sw.js,
  * and keep the assets/ folder (logo) beside them.
  * The app shell is resolved from the Service Worker scope (./), never a versioned HTML filename.
- * Release compatibility is checked only with the reholz-release marker inside the HTML.
+ * Release compatibility is checked only with the mitra-release marker inside the HTML.
  */
 'use strict';
 
-const RH_SW_RELEASE = 'v96-hris-audit-fixes';
-const RH_EXPECTED_HTML_RELEASE = 'v14.18.0-hris-audit-fixes';
-const RH_SHELL_CACHE = 'rehholz-app-shell-v96';
-const RH_ASSET_CACHE = 'reholz-app-assets-v3';
-const RH_CDN_CACHE = 'reholz-cdn-libs-v1';
-const RH_NOTIF_DB_NAME = 'reholz_pwa_notif_v1';
+const RH_SW_RELEASE = 'v97-mitra-hris';
+const RH_EXPECTED_HTML_RELEASE = 'v15.0.0-mitra-hris';
+const RH_SHELL_CACHE = 'mitra-app-shell-v97';
+const RH_ASSET_CACHE = 'mitra-app-assets-v4';
+const RH_CDN_CACHE = 'mitra-cdn-libs-v1';
+const RH_NOTIF_DB_NAME = 'mitra_pwa_notif_v1';
 const RH_NOTIF_STORE = 'state';
 const RH_ASSET_URLS = [
   './manifest.webmanifest',
-  './assets/reholz-logo-green.png',
-  './assets/reholz-logo-white.png',
-  './assets/reholz-logo-print.png',
+  './assets/mitra-logo.png',
   './assets/pwa-192x192.png',
   './assets/pwa-512x512.png',
   './assets/pwa-maskable-512x512.png',
   './assets/apple-touch-icon.png'
 ];
 const RH_SCOPE_URL = new URL(self.registration.scope);
-// GitHub Pages serves index.html automatically at the scope directory URL.
 const RH_CANONICAL_APP_URL = new URL('./', RH_SCOPE_URL);
 
 function openNotifDb() {
@@ -113,8 +110,8 @@ async function maybeShow10WibApproverNotification(forceTest) {
 
   if (Notification && Notification.permission !== 'granted') return false;
   const title = pendingTotal > 0
-    ? `ReHolz HRIS · ${pendingTotal} pengajuan menunggu persetujuan`
-    : 'ReHolz HRIS · Tidak ada pengajuan tertunda';
+    ? `Mitra HRIS · ${pendingTotal} pengajuan menunggu persetujuan`
+    : 'Mitra HRIS · Tidak ada pengajuan tertunda';
   const body = pendingTotal > 0
     ? (state.summaryText || `${pendingTotal} pengajuan membutuhkan persetujuan Anda hari ini.`)
     : 'Pengingat harian Approver (10:00 WIB) aktif. Semua antrean sudah bersih.';
@@ -123,7 +120,7 @@ async function maybeShow10WibApproverNotification(forceTest) {
     body,
     icon: new URL('./assets/pwa-192x192.png', RH_SCOPE_URL).href,
     badge: new URL('./assets/pwa-192x192.png', RH_SCOPE_URL).href,
-    tag: forceTest ? 'reholz-approver-test' : ('reholz-approver-10wib-' + wibNow.dateIso),
+    tag: forceTest ? 'mitra-approver-test' : ('mitra-approver-10wib-' + wibNow.dateIso),
     renotify: !!forceTest,
     data: { url: new URL('./?open=approvals', RH_SCOPE_URL).href }
   });
@@ -148,7 +145,7 @@ function isScopedAsset(urlValue) {
     if (u.origin !== RH_SCOPE_URL.origin) return false;
     const rel = u.pathname.slice(RH_SCOPE_URL.pathname.length).replace(/^\//, '');
     return /^manifest\.webmanifest$/i.test(rel) ||
-      /^assets\/(?:reholz-logo-(?:green|white|print)|pwa-(?:192x192|512x512|maskable-512x512)|apple-touch-icon)\.png$/i.test(rel);
+      /^assets\/(?:mitra-logo|pwa-(?:192x192|512x512|maskable-512x512)|apple-touch-icon)\.png$/i.test(rel);
   } catch (_) { return false; }
 }
 
@@ -193,7 +190,7 @@ async function fetchFreshShell() {
     const ct = String(response.headers.get('content-type') || '').toLowerCase();
     if (ct && !ct.includes('text/html')) return null;
     const body = await response.clone().text();
-    const marker = '<meta name="reholz-release" content="' + RH_EXPECTED_HTML_RELEASE + '">';
+    const marker = '<meta name="mitra-release" content="' + RH_EXPECTED_HTML_RELEASE + '">';
     if (!body.includes(marker)) return null;
     return response;
   } catch (_) { return null; }
@@ -208,7 +205,7 @@ async function cacheFreshShell() {
     await cache.put(new URL('index.html', RH_SCOPE_URL).href, response.clone());
     return true;
   } catch (e) {
-    console.warn('[ReHolz SW] Could not cache current app shell:', e && e.message || e);
+    console.warn('[Mitra SW] Could not cache current app shell:', e && e.message || e);
     return false;
   }
 }
@@ -223,8 +220,6 @@ async function cacheAssets() {
   }));
 }
 
-/* Logo & PWA assets: cache-first agar tampil utuh walau jaringan lambat/offline,
- * dengan penyegaran latar dari jaringan bila tersedia. */
 async function assetResponse(request) {
   const cache = await caches.open(RH_ASSET_CACHE);
   const hit = await cache.match(request, { ignoreSearch: true });
@@ -237,8 +232,8 @@ async function assetResponse(request) {
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
-    try { await cacheFreshShell(); } catch (e) { console.warn('[ReHolz SW] Shell preparation failed:', e && e.message || e); }
-    try { await cacheAssets(); } catch (e) { console.warn('[ReHolz SW] Asset preparation failed:', e && e.message || e); }
+    try { await cacheFreshShell(); } catch (e) { console.warn('[Mitra SW] Shell preparation failed:', e && e.message || e); }
+    try { await cacheAssets(); } catch (e) { console.warn('[Mitra SW] Asset preparation failed:', e && e.message || e); }
     await self.skipWaiting();
   })());
 });
@@ -248,15 +243,17 @@ self.addEventListener('activate', event => {
     const hasCurrentShell = await cacheFreshShell().catch(() => false);
     await self.clients.claim();
     if (!hasCurrentShell) {
-      console.warn('[ReHolz SW] The network HTML release marker does not match. Previous caches are retained; pages are not forced to navigate.');
+      console.warn('[Mitra SW] The network HTML release marker does not match. Previous caches are retained; pages are not forced to navigate.');
       return;
     }
     const names = await caches.keys();
-    const oldShellCaches = names.filter(name => name.startsWith('rehholz-app-shell-') && name !== RH_SHELL_CACHE);
+    const oldShellCaches = names.filter(name => (name.startsWith('mitra-app-shell-') || name.startsWith('rehholz-app-shell-')) && name !== RH_SHELL_CACHE);
     await Promise.all(names
-      .filter(name => (name.startsWith('rehholz-app-shell-') && name !== RH_SHELL_CACHE) ||
-                      (name.startsWith('rehholz-app-assets-') && name !== RH_ASSET_CACHE) ||
-                      (name.startsWith('reholz-cdn-libs-') && name !== RH_CDN_CACHE))
+      .filter(name =>
+        ((name.startsWith('mitra-app-shell-') || name.startsWith('rehholz-app-shell-')) && name !== RH_SHELL_CACHE) ||
+        ((name.startsWith('mitra-app-assets-') || name.startsWith('rehholz-app-assets-')) && name !== RH_ASSET_CACHE) ||
+        ((name.startsWith('mitra-cdn-libs-') || name.startsWith('reholz-cdn-libs-')) && name !== RH_CDN_CACHE)
+      )
       .map(name => caches.delete(name)));
     try { await cacheAssets(); } catch (_) {}
 
@@ -284,7 +281,7 @@ self.addEventListener('message', event => {
     event.waitUntil((async () => {
       try {
         const names = await caches.keys();
-        await Promise.all(names.filter(n => n.startsWith('rehholz-app-shell-')).map(n => caches.delete(n)));
+        await Promise.all(names.filter(n => n.startsWith('mitra-app-shell-') || n.startsWith('rehholz-app-shell-')).map(n => caches.delete(n)));
       } catch (_) {}
     })());
   }
@@ -305,7 +302,7 @@ self.addEventListener('message', event => {
   if (data.type === 'CLIENT_RELEASE') {
     try {
       event.source && event.source.postMessage({
-        type: 'REHOLZ_SW_ACK',
+        type: 'MITRA_SW_ACK',
         release: RH_SW_RELEASE,
         clientRelease: data.release || ''
       });
@@ -314,7 +311,7 @@ self.addEventListener('message', event => {
 });
 
 self.addEventListener('periodicsync', event => {
-  if (event && event.tag === 'reholz-approver-10wib') {
+  if (event && (event.tag === 'mitra-approver-10wib' || event.tag === 'reholz-approver-10wib')) {
     event.waitUntil(maybeShow10WibApproverNotification(false));
   }
 });
@@ -328,7 +325,7 @@ self.addEventListener('notificationclick', event => {
       if (isAppNavigation(client.url)) {
         try {
           if (typeof client.focus === 'function') await client.focus();
-          client.postMessage({ type: 'REHOLZ_OPEN_APPROVALS' });
+          client.postMessage({ type: 'MITRA_OPEN_APPROVALS' });
           return;
         } catch (_) {}
       }
@@ -344,7 +341,7 @@ async function findCachedShell(requestUrl) {
   requested.search = '';
   requested.hash = '';
   const keys = [requested.href, RH_CANONICAL_APP_URL.href, new URL('index.html', RH_SCOPE_URL).href];
-  const names = (await caches.keys()).filter(n => n.startsWith('rehholz-app-shell-')).reverse();
+  const names = (await caches.keys()).filter(n => n.startsWith('mitra-app-shell-')).reverse();
   for (const name of names) {
     const cache = await caches.open(name);
     for (const key of keys) {
@@ -357,7 +354,7 @@ async function findCachedShell(requestUrl) {
 
 function offlineResponse() {
   return new Response(
-    '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>ReHolz HRIS</title><body style="font-family:system-ui;padding:24px"><h2>ReHolz HRIS</h2><p>Aplikasi belum dapat dimuat. Periksa koneksi internet dan pastikan index.html serta sw.js versi yang sesuai sudah dipublikasikan pada direktori ini. Cache aplikasi sebelumnya tetap dipertahankan.</p></body>',
+    '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Mitra HRIS</title><body style="font-family:system-ui;padding:24px;background:#F4F3EF;color:#16181A"><h2 style="color:#0D5C6B">Mitra HRIS</h2><p>Aplikasi belum dapat dimuat. Periksa koneksi internet dan pastikan index.html serta sw.js versi yang sesuai sudah dipublikasikan pada direktori ini. Cache aplikasi sebelumnya tetap dipertahankan.</p></body>',
     { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }, status: 503 }
   );
 }
@@ -376,13 +373,12 @@ self.addEventListener('fetch', event => {
   if (request.mode !== 'navigate' || !isAppNavigation(request.url)) return;
   event.respondWith((async () => {
     try {
-      // Always resolve the app from the scope directory. GitHub Pages maps ./ to index.html.
       const response = await fetch(noCacheRequest(RH_CANONICAL_APP_URL.href));
       if (response && response.ok && response.type !== 'opaque') {
         const ct = String(response.headers.get('content-type') || '').toLowerCase();
         const body = ct && !ct.includes('text/html') ? '' : await response.clone().text();
-        const marker = '<meta name="reholz-release" content="' + RH_EXPECTED_HTML_RELEASE + '">';
-        const isReholzHtml = /<meta\s+name=["']reholz-release["']/i.test(body);
+        const marker = '<meta name="mitra-release" content="' + RH_EXPECTED_HTML_RELEASE + '">';
+        const isMitraHtml = /<meta\s+name=["']mitra-release["']/i.test(body);
         if (body.includes(marker)) {
           try {
             const cache = await caches.open(RH_SHELL_CACHE);
@@ -391,9 +387,7 @@ self.addEventListener('fetch', event => {
           } catch (_) {}
           return response;
         }
-        if (isReholzHtml) {
-          // Newer HTML release reached server ahead of SW: return fresh network HTML instead of stale shell cache,
-          // and nudge SW self-update.
+        if (isMitraHtml) {
           try {
             if (self.registration && typeof self.registration.update === 'function') {
               self.registration.update().catch(() => {});
