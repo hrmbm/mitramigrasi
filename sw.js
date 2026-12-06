@@ -86,9 +86,10 @@ async function applySwAppBadge(count) {
 async function showIncomingApproverNotification(payload) {
   const state = (await readNotifState()) || {};
   const data = payload || {};
-  const forceTest = !!data.forceTest;
+  const opts = (data.options && typeof data.options === 'object') ? data.options : {};
+  const forceTest = !!(data.forceTest || data.fromClient || opts.tag);
   const pendingTotal = Math.max(0, Number(data.pendingTotal != null ? data.pendingTotal : (state.pendingTotal || 0)));
-  await applySwAppBadge(pendingTotal);
+  if (pendingTotal > 0 || data.pendingTotal != null) await applySwAppBadge(data.badgeCount != null ? data.badgeCount : pendingTotal);
 
   if (!forceTest) {
     if (!state.enabled && !data.enabled) return false;
@@ -98,27 +99,27 @@ async function showIncomingApproverNotification(payload) {
   if (typeof Notification !== 'undefined' && Notification.permission !== 'granted') return false;
 
   const signature = String(data.signature || state.signature || ('total:' + pendingTotal));
-  if (!forceTest && state.lastNotifiedSig && state.lastNotifiedSig === signature) {
+  if (!forceTest && !data.fromClient && state.lastNotifiedSig && state.lastNotifiedSig === signature) {
     return false;
   }
 
-  const title = data.title || (pendingTotal > 0
-    ? `Mitra HRIS · ${pendingTotal} Pengajuan Masuk Perlu Persetujuan`
-    : 'Mitra HRIS · Notifikasi Persetujuan Aktif');
-  const body = data.body || data.summaryText || (pendingTotal > 0
-    ? (state.summaryText || `${pendingTotal} pengajuan karyawan menunggu keputusan Anda. Ketuk untuk membuka antrean approval.`)
+  const title = data.title || state.waTitle || (pendingTotal > 0
+    ? `Mitra HRIS · ${pendingTotal} Pesan Approval Masuk`
+    : 'Mitra HRIS · Notifikasi Approval Aktif');
+  const body = opts.body || data.body || state.waBody || data.summaryText || (pendingTotal > 0
+    ? (state.summaryText || `${pendingTotal} pengajuan menunggu persetujuan Anda. Ketuk untuk membuka antrean approval.`)
     : 'Uji notifikasi masuk Approver berhasil. Pengajuan baru akan langsung berbunyi dan muncul seperti pesan masuk.');
   const iconUrl = new URL('./assets/pwa-192x192.png', RH_SCOPE_URL).href;
 
   await self.registration.showNotification(title, {
     body,
-    icon: iconUrl,
-    badge: iconUrl,
-    tag: forceTest ? 'mitra-wa-approval-test' : ('mitra-wa-approval-' + signature.slice(0, 48)),
-    renotify: true,
-    requireInteraction: pendingTotal > 0,
-    vibrate: [180, 90, 180, 90, 260],
-    data: { url: new URL('./?open=approvals', RH_SCOPE_URL).href }
+    icon: opts.icon ? new URL(opts.icon, RH_SCOPE_URL).href : iconUrl,
+    badge: opts.badge ? new URL(opts.badge, RH_SCOPE_URL).href : iconUrl,
+    tag: opts.tag || (forceTest ? 'mitra-wa-approval-msg' : ('mitra-wa-approval-' + signature.slice(0, 48))),
+    renotify: opts.renotify !== false,
+    requireInteraction: opts.requireInteraction !== undefined ? !!opts.requireInteraction : pendingTotal > 0,
+    vibrate: Array.isArray(opts.vibrate) ? opts.vibrate : [180, 90, 180, 90, 260],
+    data: Object.assign({ url: new URL('./?open=approvals', RH_SCOPE_URL).href }, opts.data || {})
   });
 
   if (!forceTest) {
@@ -288,16 +289,25 @@ self.addEventListener('message', event => {
   if (data.type === 'SET_APP_BADGE') {
     event.waitUntil((async () => {
       const prev = await readNotifState();
+      const pendingVal = Math.max(0, Number(data.pendingTotal != null ? data.pendingTotal : (data.badgeCount != null ? data.badgeCount : (data.count != null ? data.count : ((data.state && data.state.pendingTotal) || 0)))));
+      const badgeVal = Math.max(0, Number(data.badgeCount != null ? data.badgeCount : (data.count != null ? data.count : pendingVal)));
       const next = Object.assign({}, prev || {}, data.state || {}, {
-        pendingTotal: Math.max(0, Number(data.count != null ? data.count : (data.state && data.state.pendingTotal) || 0)),
+        enabled: true,
+        isApprover: !!(data.isApprover != null ? data.isApprover : (prev && prev.isApprover)),
+        approverName: data.approverName || (prev && prev.approverName) || '',
+        waTitle: data.waTitle || (prev && prev.waTitle) || '',
+        waBody: data.waBody || (prev && prev.waBody) || '',
+        summaryText: data.waBody || data.summaryText || (prev && prev.summaryText) || '',
+        pendingTotal: pendingVal,
+        badgeCount: badgeVal,
         updatedAt: Date.now()
       });
       await writeNotifState(next);
-      await applySwAppBadge(next.pendingTotal);
+      await applySwAppBadge(badgeVal);
     })());
   }
   if (data.type === 'SHOW_WA_APPROVAL_NOTIF' || data.type === 'APPROVER_REMINDER_CHECK') {
-    event.waitUntil(showIncomingApproverNotification(data));
+    event.waitUntil(showIncomingApproverNotification(Object.assign({}, data, { fromClient: true })));
   }
   if (data.type === 'CLIENT_RELEASE') {
     try {
@@ -311,7 +321,7 @@ self.addEventListener('message', event => {
 });
 
 self.addEventListener('periodicsync', event => {
-  if (event && (event.tag === 'mitra-approver-sync' || event.tag === 'mitra-approver-poll')) {
+  if (event && (event.tag === 'mitra-approver-sync' || event.tag === 'mitra-approver-poll' || event.tag === 'mitra-approver-10wib')) {
     event.waitUntil(showIncomingApproverNotification({ forceTest: false }));
   }
 });
