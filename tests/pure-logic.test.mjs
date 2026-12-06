@@ -15,7 +15,7 @@ const mig07 = fs.readFileSync(path.join(ROOT, 'database/migrations/20261207_empl
 const serverJs = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
 
 function loadPureHelpers() {
-  const startMarker = '/* ---------- Flexible Work Rules & Area Restrictions Engine ---------- */';
+  const startMarker = '/* ---------- Flexible Work Rules & Area Policy Engine (Mitra: Kantor & Dinas Luar) ---------- */';
   const endMarker = '/* Log error lokal:';
   const sIdx = html.indexOf(startMarker);
   const eIdx = html.indexOf(endMarker);
@@ -503,25 +503,15 @@ test('16. Global error filter suppresses benign browser/network noise and remove
   assert.ok(html.includes('window.rhClearClientErrorLog = rhClearClientErrorLog;'), 'rhClearClientErrorLog must be exported to window for desktop Log page');
 });
 
-test('17. PWA approver 10:00 WIB reminder & Service Worker app badge logic work accurately', () => {
-  // 09:59 WIB -> 02:59 UTC (before 10:00 WIB)
-  const before10 = w.rhComputeApproverNotificationState({ absensi: [{}], cuti: [{}, {}] }, new Date('2026-12-06T02:59:00Z'), '');
-  assert.equal(before10.hourWib, 9);
-  assert.equal(before10.totalPending, 3);
-  assert.equal(before10.shouldNotify, false);
+test('17. Real-time WhatsApp incoming approver notification & Service Worker app badge logic work accurately', () => {
+  const state = w.rhComputeApproverNotificationState({ absensi: [{}], cuti: [{}, {}] }, new Date('2026-12-06T09:00:00Z'), '');
+  assert.equal(state.totalPending, 3);
+  assert.equal(state.shouldNotify, true);
 
-  // 10:05 WIB -> 03:05 UTC (past 10:00 WIB, not yet notified today)
-  const at10 = w.rhComputeApproverNotificationState({ absensi: [{}], cuti: [{}, {}], checkpoints: [{}] }, new Date('2026-12-06T03:05:00Z'), '2026-12-05');
-  assert.equal(at10.hourWib, 10);
-  assert.equal(at10.totalPending, 4);
-  assert.equal(at10.shouldNotify, true);
-
-  // Already notified today in WIB -> deduplicated
-  const dup = w.rhComputeApproverNotificationState({ absensi: [{}] }, new Date('2026-12-06T04:00:00Z'), at10.todayWib);
+  const dup = w.rhComputeApproverNotificationState({ absensi: [{}] }, new Date('2026-12-06T09:05:00Z'), state.todayWib);
   assert.equal(dup.shouldNotify, false);
 
   assert.ok(sw.includes("data.type === 'SET_APP_BADGE'"));
-  assert.ok(sw.includes("addEventListener('periodicsync'"));
   assert.ok(html.includes('setAppBadge'));
 });
 
